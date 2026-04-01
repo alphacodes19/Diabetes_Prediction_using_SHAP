@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Diabetes Predictor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style> body{font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto} </style>
+</head>
+<body class="min-h-screen bg-slate-50 p-4 md:p-8">
+  <div class="max-w-3xl mx-auto">
+    <h1 class="text-3xl font-extrabold text-slate-800 mb-4">🩺 Diabetes Risk Predictor</h1>
+    <p class="text-slate-500 mb-6">Simple and fast. Enter values and get the risk instantly.</p>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+      <div><label class="text-sm text-slate-600">Age</label><input id="Age" type="number" value="45" class="w-full border rounded px-3 py-2" /></div>
+      <div><label class="text-sm text-slate-600">Gender (1=Male, 2=Female)</label><input id="Gender" type="number" value="1" class="w-full border rounded px-3 py-2" /></div>
+      <div><label class="text-sm text-slate-600">BMI</label><input id="BMI" type="number" step="0.1" value="28" class="w-full border rounded px-3 py-2" /></div>
+      <div><label class="text-sm text-slate-600">Waist Circumference (cm)</label><input id="Waist_Circumference" type="number" step="0.1" value="95" class="w-full border rounded px-3 py-2" /></div>
+      <div><label class="text-sm text-slate-600">Systolic BP</label><input id="Systolic_BP" type="number" value="120" class="w-full border rounded px-3 py-2" /></div>
+      <div><label class="text-sm text-slate-600">Diastolic BP</label><input id="Diastolic_BP" type="number" value="80" class="w-full border rounded px-3 py-2" /></div>
+      <div><label class="text-sm text-slate-600">Glucose (mg/dL)</label><input id="Glucose" type="number" value="110" class="w-full border rounded px-3 py-2" /></div>
+      <div><label class="text-sm text-slate-600">HbA1c (%)</label><input id="HbA1c" type="number" step="0.1" value="5.8" class="w-full border rounded px-3 py-2" /></div>
+    </div>
+
+    <button id="predict" class="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white font-semibold rounded">Predict</button>
+
+    <div id="result" class="mt-6 p-4 border rounded bg-white hidden"></div>
+
+    <div id="xai" class="mt-6 grid grid-cols-1 md:grid-cols-2 gap-6 hidden">
+      <div class="p-4 border rounded bg-white">
+        <div class="font-semibold text-slate-800 mb-2">Feature Contributions (this prediction)</div>
+        <div id="local-contrib"></div>
+      </div>
+      <div class="p-4 border rounded bg-white">
+        <div class="font-semibold text-slate-800 mb-2">Global Feature Importance (model)</div>
+        <div id="global-importance"></div>
+      </div>
+    </div>
+
+    <div id="advice" class="mt-6 p-4 border rounded bg-white hidden">
+      <div class="font-semibold text-slate-800 mb-2">Personalized Guidance</div>
+      <ul id="advice-list" class="list-disc pl-5 text-slate-700"></ul>
+    </div>
+  </div>
+
+  <script>
+    const ids=['Age','Gender','BMI','Waist_Circumference','Systolic_BP','Diastolic_BP','Glucose','HbA1c'];
+
+    function renderBars(container, items, options={}){
+      const max = Math.max(...items.map(it => Math.abs(it.value))) || 1;
+      container.innerHTML = items.map(it => {
+        const width = Math.max(2, Math.round(Math.abs(it.value) / max * 100));
+        const color = it.value >= 0 ? 'bg-rose-500' : 'bg-emerald-500';
+        const sign = it.value >= 0 ? '+' : '';
+        const subtitle = options.subtitle === 'value' && it.raw !== undefined ? ` · v=${it.raw}` : '';
+        return `
+          <div class="mb-2">
+            <div class="flex justify-between text-sm text-slate-700">
+              <span>${it.name}${subtitle}</span>
+              <span class="font-mono">${sign}${it.value.toFixed(3)}</span>
+            </div>
+            <div class="h-2 bg-slate-200 rounded">
+              <div class="h-2 ${color} rounded" style="width:${width}%"></div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function buildAdvice(topPos, features){
+      const tips=[];
+      topPos.forEach(tp => {
+        const n=tp.name, v=features[n];
+        if(n==='Glucose') tips.push('Your glucose is a key driver. Consider reducing added sugars, monitoring carbohydrates, and scheduling a fasting glucose/HbA1c check with your clinician.');
+        if(n==='HbA1c') tips.push('Elevated HbA1c suggests chronic high glucose. Discuss medication/lifestyle adjustments; aim for regular activity (≥150 min/week) and balanced meals.');
+        if(n==='BMI') tips.push('Weight management can lower risk. Target gradual loss (5–10%) via calorie control and daily walking.');
+        if(n==='Waist_Circumference') tips.push('Central obesity increases risk. Focus on portion control and resistance training 2–3×/week.');
+        if(n==='Systolic_BP' || n==='Diastolic_BP') tips.push('Blood pressure contributes to risk. Limit sodium (<2g/day), increase potassium (fruits/vegetables), and check BP regularly.');
+        if(n==='Age') tips.push('Age is non‑modifiable; prioritize screenings and preventive lifestyle habits.');
+        if(n==='Gender') tips.push('Sex-related risks vary; ensure age‑appropriate screenings and discuss family history with your clinician.');
+      });
+      return Array.from(new Set(tips)).slice(0,5); // unique top tips
+    }
+    document.getElementById('predict').addEventListener('click', async ()=>{
+      const body={}; ids.forEach(id=> body[id]=Number(document.getElementById(id).value));
+      const btn=document.getElementById('predict'); const box=document.getElementById('result');
+      btn.disabled=true; btn.textContent='Predicting...'; box.classList.remove('hidden'); box.textContent='Calculating...';
+      try{
+        const r=await fetch('/predict',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const j=await r.json();
+        if(!r.ok || j.error){ throw new Error(j.error||('HTTP '+r.status)); }
+        const prob=(Number(j.probability)*100).toFixed(1);
+        const label=Number(j.prediction)===1? 'High Risk':'Low Risk';
+        box.innerHTML='<div class="text-lg"><span class="font-bold">Predicted Risk:</span> '+prob+'% — <span class="font-semibold">'+label+'</span></div>';
+
+        // Render local SHAP if present
+        const xaiWrap=document.getElementById('xai');
+        const contribBox=document.getElementById('local-contrib');
+        const globalBox=document.getElementById('global-importance');
+        const adviceWrap=document.getElementById('advice');
+        const adviceList=document.getElementById('advice-list');
+        xaiWrap.classList.add('hidden'); adviceWrap.classList.add('hidden');
+
+        const exp=j.explanation;
+        const features = Object.fromEntries(ids.map(k=>[k, body[k]]));
+        if(exp && Array.isArray(exp.feature_names) && Array.isArray(exp.shap_values)){
+          const rows = exp.feature_names.map((name, i)=>({name, value:Number(exp.shap_values[i]||0), raw: exp.feature_values? exp.feature_values[i]: undefined}));
+          rows.sort((a,b)=> Math.abs(b.value)-Math.abs(a.value));
+          renderBars(contribBox, rows, {subtitle:'value'});
+          xaiWrap.classList.remove('hidden');
+
+          // Guidance: top positive drivers (increasing risk)
+          const topPos = rows.filter(r=>r.value>0).slice(0,3);
+          const tips = buildAdvice(topPos, features);
+          if(tips.length){
+            adviceList.innerHTML = tips.map(t=>'<li>'+t+'</li>').join('');
+            adviceWrap.classList.remove('hidden');
+          }
+        }
+
+        // Global importance
+        try{
+          const mi = await fetch('/model_info');
+          const info = await mi.json();
+          if(mi.ok && info.feature_importance){
+            const items = Object.entries(info.feature_importance).map(([name,val])=>({name,value:Number(val)})).sort((a,b)=>b.value-a.value);
+            renderBars(globalBox, items);
+            xaiWrap.classList.remove('hidden');
+          }
+        }catch(_){/* ignore */}
+      }catch(e){ box.innerHTML='<div class="text-red-600">Error: '+e.message+'</div>'; }
+      finally{ btn.disabled=false; btn.textContent='Predict'; }
+    });
+  </script>
+</body>
+</html>
+
+
